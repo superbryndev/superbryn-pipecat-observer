@@ -2956,8 +2956,9 @@ async def test_the_recorder_records_both_sides_in_a_real_pipeline(http, monkeypa
     report = attach(task, SimpleNamespace(session_id="sess-real"), api_key="k")
     inner = task.pipeline.processors[1]
     names = [type(p).__name__ for p in inner.processors]
-    assert names[-3:] == ["AudioBufferProcessor", "PassThroughOutput", "PipelineSink"]
-    assert isinstance(inner.processors[-3], AudioBufferProcessor)
+    # After the output transport, which passes on each chunk of agent audio once played
+    assert names[-3:] == ["PassThroughOutput", "AudioBufferProcessor", "PipelineSink"]
+    assert isinstance(inner.processors[-2], AudioBufferProcessor)
     handlers = transport._event_handlers["on_client_disconnected"].handlers
     assert len(handlers) == 1  # the hang-up hook
     assert report is not None

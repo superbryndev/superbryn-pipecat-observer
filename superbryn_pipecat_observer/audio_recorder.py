@@ -1,7 +1,7 @@
 """
 SuperbrynAudioRecorder: in-pipeline audio capture for a production call's report.
 
-Wraps Pipecat's ``AudioBufferProcessor``, which attach() puts right before the
+Wraps Pipecat's ``AudioBufferProcessor``, which attach() puts right after the
 output transport, so one stereo WAV (the caller left, the agent right) is
 captured on any transport Pipecat speaks (Daily, Twilio, Plivo, Vobiz,
 WebRTC, raw WebSocket) without carrier credentials. At the end of the call
