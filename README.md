@@ -1,6 +1,6 @@
 # SuperBryn Pipecat Observer
 
-[![PyPI version](https://img.shields.io/badge/pypi-v0.12.0-orange)](https://pypi.org/project/superbryn-pipecat-observer/)
+[![PyPI version](https://img.shields.io/badge/pypi-v0.12.1-orange)](https://pypi.org/project/superbryn-pipecat-observer/)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Pipecat](https://img.shields.io/badge/pipecat-compatible-purple.svg)](https://github.com/pipecat-ai/pipecat)
@@ -130,7 +130,8 @@ calls. `call_id=` names both.
 ## Production calls
 
 **Recording.** Unless `record=False`, a production call is recorded in stereo, the caller on the left channel and the
-agent on the right: `attach` puts Pipecat's `AudioBufferProcessor` right before your output transport. When the call
+agent on the right: `attach` puts Pipecat's `AudioBufferProcessor` right after your output transport, so each side's
+audio lands where it was heard and speech a barge-in cut off is left out. When the call
 ends, the WAV goes straight to SuperBryn's storage through a short-lived presigned URL fetched with your key, and the
 temp file is deleted. No S3 settings are needed. A recording that can't be made or uploaded leaves the call
 unrecorded, never unreported. A call recognised as a SuperBryn test is never recorded. `attach` must run before the
@@ -265,7 +266,7 @@ read; drop it when you use the agent's own key); `SUPERBRYN_BASE_URL` is the API
 What else changed:
 
 - You build the `PipelineTask` yourself (with the `PipelineTask` keywords you passed to `monitor_and_create_task`),
-  then call `attach`; it adds the recorder before the output transport, as `monitor_*` did. Remove a
+  then call `attach`; it adds the recorder right after the output transport. Remove a
   `SuperbrynAudioRecorder` you placed in the pipeline yourself, and the observer from `observers=[...]`.
   `simulate_and_create_task` is `attach(..., simulation=True)`. Recording is always stereo.
 - `custom_metadata`, `extra_metadata` and `set_custom_metadata()` are `custom_data` and `update_custom_data()`, sent

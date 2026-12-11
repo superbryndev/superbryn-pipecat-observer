@@ -17,7 +17,7 @@ from .config_sync import (
 )
 from .prompt_sync import prompt_hash, prompt_ref, push_prompt
 
-__version__ = "0.12.0"
+__version__ = "0.12.1"
 __all__ = [
     "BehaviorConfig",
     "CallReport",

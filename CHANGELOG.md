@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-11
+
+### Fixed
+
+- A refused report's log line no longer blames `test_data:write` for every 401 or 403. A missing, wrong or revoked key
+  (401) and an expired key (401 `key_expired`) now say so; only a 403 `insufficient_scope` names the permission.
+- Production recordings line up with the call again. `attach` put the recorder before the output transport, where a
+  reply arrives in one burst, faster than it plays: each reply pushed the caller's later speech further along the
+  WAV, and speech a barge-in cut off was recorded though the caller never heard it. The recorder now sits right
+  after the output transport, which passes each chunk on as it plays.
+
 ## [0.12.0] - 2026-10-29
 
 One entry point and one report per call. `attach(task, runner_args)` replaces both 0.11 paths (`SuperbrynObserver`
