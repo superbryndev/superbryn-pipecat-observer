@@ -1722,8 +1722,16 @@ def _refusal_hint(status: int, answer: Any) -> str:
         )
     if code in ("agent_key_mismatch", "agent_outside_project"):
         return " (SUPERBRYN_AGENT_ID is not this key's agent, or not in the key's organization)"
-    if status in (401, 403):
-        return " (a SuperBryn test call needs a key with test_data:write; check the key is valid)"
+    # Only a 403 insufficient_scope is a missing permission; the server's message names which one.
+    if code == "insufficient_scope":
+        return (
+            " (the key lacks the permission named above: a test call needs test_data:write, a live call"
+            " obs:write; Full access and Agent data keys have both)"
+        )
+    if code == "key_expired":
+        return " (the API key has expired: create a new one in SuperBryn and put it in SUPERBRYN_API_KEY)"
+    if status == 401:
+        return " (the API key is missing, wrong or revoked: put a current SuperBryn key in SUPERBRYN_API_KEY)"
     return ""
 
 

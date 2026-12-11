@@ -81,6 +81,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import superbryn_pipecat_observer.call_report as cr
 from superbryn_pipecat_observer import attach
+from superbryn_pipecat_observer.call_report import _refusal_hint
 
 T0 = 1_800_000_000.0  # 2027-01-15T08:00:00Z
 AGENT_ID = "4347a69f-0c1e-4b6a-9f1e-2b3c4d5e6f70"
@@ -1781,9 +1782,17 @@ async def test_a_refused_call_started_sends_no_call_ended(clock, http, caplog):
         await call.end(at=1)
     assert [e["event"] for e in http.events()] == ["call.started"]  # it would be refused too
     [rejected] = messages(caplog, "REJECTED")
-    assert (
-        "a SuperBryn test call needs a key with test_data:write; check the key is valid" in rejected
+    assert "the API key is missing, wrong or revoked" in rejected
+    assert "test_data:write" not in rejected  # a bad key is not a missing permission
+
+
+def test_the_refusal_hint_names_only_what_was_refused():
+    assert "test_data:write" in _refusal_hint(403, {"error": {"code": "insufficient_scope"}})
+    expired = _refusal_hint(
+        401, {"error": {"message": "API key has expired.", "code": "key_expired"}}
     )
+    assert "expired" in expired and "test_data:write" not in expired
+    assert _refusal_hint(403, {"error": {"code": "missing_key_context"}}) == ""
 
 
 async def test_a_missing_agent_id_names_the_fix(clock, http, caplog):
