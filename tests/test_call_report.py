@@ -523,6 +523,47 @@ async def test_dialled_superbryn_number_also_counts(clock, http):
     assert len(http.events("started")) == 1
 
 
+OUR_SIP_NAME = "sim-0f3c1a2b4d5e6f708192a3b4c5d6e7f8"
+
+
+@pytest.mark.parametrize("production", [True, False])
+@pytest.mark.parametrize(
+    "address",
+    [
+        OUR_SIP_NAME,
+        OUR_SIP_NAME.upper(),
+        f"+{OUR_SIP_NAME}",
+        f"{OUR_SIP_NAME}@h",
+        f"sip:{OUR_SIP_NAME}@x1234567890.sip.livekit.cloud",
+        f"<sips:{OUR_SIP_NAME}@h:5061;transport=tls>",
+    ],
+)
+async def test_a_call_to_a_tests_one_time_sip_address_is_a_test_call(
+    clock, http, address, production
+):
+    call = Call(clock, from_number="+15550009999", to_number=address, production=production)
+    await call.start()
+    [started] = http.events("started")
+    # SuperBryn finds the test by the address, so it is sent as dialled
+    assert (started["surface"], started["to"]) == ("testing", address)
+    assert http.gets() == []  # the address is in no list: there is one per test
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "sim-123",
+        OUR_SIP_NAME + "0",
+        OUR_SIP_NAME[:-1],
+        f"x{OUR_SIP_NAME}",
+        "sip:bot@customer.example",
+    ],
+)
+async def test_another_sip_address_is_not_a_test_call(clock, http, address):
+    await Call(clock, from_number="+15550009999", to_number=address).start()
+    assert http.events() == []
+
+
 async def test_not_a_test_call_sends_nothing(clock, http):
     call = await Call(clock, from_number="+15550009999").start()
     await user_turn(call, "hello", start=1, stop=2)

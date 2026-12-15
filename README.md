@@ -120,6 +120,9 @@ In this order:
    asked again after an hour, an unanswered fetch after a minute). A test call's data is stored only with
    `test_data:write`: with a Monitor-only key, SuperBryn's test calls are recognised and kept out of Monitor.
 
+A call to the one-time SIP address SuperBryn gives a test (`sip:sim-<32 hex>@<host>`) is recognised by that address, with
+no fetch, when the bot passes it as `to_number=` or its call data holds it.
+
 A value that still holds a template placeholder such as `{From}` is ignored, with a warning. A call SuperBryn says is
 not one of its tests is not reported again as a production call.
 

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.12.1] - 2026-12-11
 
+### Added
+
+- An outbound call to the one-time SIP address SuperBryn gives a test (`sim-` and 32 hex characters) is recognised as a
+  test call without a test ID, as calls to SuperBryn's phone numbers are.
+
 ### Fixed
 
 - A refused report's log line no longer blames `test_data:write` for every 401 or 403. A missing, wrong or revoked key

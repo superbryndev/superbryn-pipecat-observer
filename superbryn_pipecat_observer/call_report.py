@@ -158,6 +158,8 @@ _REPORT_PATH = "/public-api/v1/calls/agent-data"
 _CALLER_NUMBERS_PATH = "/public-api/v1/test-calls/caller-numbers"
 _TEST_ID_KEY = "superbryn_call_id"
 _TEST_ID_HEADER_SUFFIXES = ("x-superbryn-call-id", "superbryn_call_id")
+# the one-time SIP address each SuperBryn test gives an agent to call: "sim-" + 32 hex, alone or in a SIP URI
+_TEST_SIP_ADDRESS = re.compile(r"<?(?:sips?:)?\+?sim-[0-9a-f]{32}(?:[@:;>]|$)", re.IGNORECASE)
 _OWN_LOGGERS = "superbryn_pipecat_observer"
 _OFF = (
     "0",
@@ -630,6 +632,8 @@ class _ReportObserver(BaseObserver):
         numbers = [n for n in (self._from, self._to) if n]
         if not numbers:
             return False
+        if any(_TEST_SIP_ADDRESS.match(n) for n in numbers):
+            return True  # in no list: there is one per test
         listed = await _caller_numbers(self._base_url, self._api_key) or []
         return any(_same_number(n, m) for n in numbers for m in listed)
 
