@@ -15,6 +15,7 @@ import math
 import re
 import time
 import wave
+from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -22,6 +23,8 @@ from typing import Any
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
+    CancelFrame,
+    EndFrame,
     Frame,
     FunctionCallFromLLM,
     InputAudioRawFrame,
@@ -101,8 +104,9 @@ def stream_tokens(text: str) -> list[str]:
 
 
 class ScriptedCaller(FrameProcessor):
-    """Plays the caller like an input transport with VAD: speech, a silence tail,
-    then the VAD stop. Lines in `barge_in` start while the previous reply plays."""
+    """Plays the caller like an input transport with VAD: a phone line that streams 20 ms frames all call
+    (silence between lines), each line speech, a silence tail, then the VAD stop. Lines in `barge_in` start
+    while the previous reply plays."""
 
     def __init__(
         self,
@@ -121,13 +125,19 @@ class ScriptedCaller(FrameProcessor):
         self._bot_stopped = asyncio.Event()
         self._bot_speaking = False
         self._reply_started_at: float | None = None
+        self._line_queue: deque[tuple[bytes, asyncio.Future[float]]] = deque()
+        self._line_task: asyncio.Task | None = None
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if isinstance(frame, StartFrame):
             await self.push_frame(frame, direction)
+            self._line_task = self.create_task(self._stream_line())
             self.create_task(self._run())
             return
+        if isinstance(frame, (EndFrame, CancelFrame)) and self._line_task:
+            await self.cancel_task(self._line_task)
+            self._line_task = None
         if isinstance(frame, BotStartedSpeakingFrame):
             self._bot_speaking = True
             self._bot_stopped.clear()
@@ -164,18 +174,8 @@ class ScriptedCaller(FrameProcessor):
             # What a VAD turn-start strategy does when the caller talks over the bot
             self._truth.interruptions += 1
             await self.broadcast_interruption()
-        step = int(CHUNK_SECONDS * USER_SAMPLE_RATE) * 2
-        speech = _tone(seconds, USER_SAMPLE_RATE, 440)
-        silence = bytes(int(VAD_STOP_SECS * USER_SAMPLE_RATE) * 2)
-        speech_end = 0.0
-        for i in range(0, len(speech) + len(silence), step):
-            chunk = (speech + silence)[i : i + step]
-            await self.push_frame(
-                InputAudioRawFrame(audio=chunk, sample_rate=USER_SAMPLE_RATE, num_channels=1)
-            )
-            await asyncio.sleep(CHUNK_SECONDS)
-            if i + step >= len(speech) and not speech_end:
-                speech_end = time.monotonic()
+        speech_end = await self._play(_tone(seconds, USER_SAMPLE_RATE, 440))
+        await self._play(bytes(int(VAD_STOP_SECS * USER_SAMPLE_RATE) * 2))
         self._truth.user_lines.append(line)
         self._truth.user_audio_seconds += seconds
         self._truth.user_turn_seconds += seconds + VAD_STOP_SECS
@@ -184,6 +184,32 @@ class ScriptedCaller(FrameProcessor):
         )
         await self.push_frame(UserStoppedSpeakingFrame())
         return speech_end
+
+    async def _play(self, pcm: bytes) -> float:
+        """Send audio down the line; returns when its last frame has played."""
+        done: asyncio.Future[float] = asyncio.get_running_loop().create_future()
+        self._line_queue.append((pcm, done))
+        return await done
+
+    async def _stream_line(self) -> None:
+        """One 20 ms frame per tick of a steady clock, as a phone line delivers the caller's audio: queued
+        audio when there is some, else silence."""
+        step = int(CHUNK_SECONDS * USER_SAMPLE_RATE) * 2
+        pcm, done, pos = b"", None, 0
+        next_at = time.monotonic()
+        while True:
+            if done is None and self._line_queue:
+                (pcm, done), pos = self._line_queue.popleft(), 0
+            chunk = pcm[pos : pos + step].ljust(step, b"\0") if done is not None else bytes(step)
+            await self.push_frame(
+                InputAudioRawFrame(audio=chunk, sample_rate=USER_SAMPLE_RATE, num_channels=1)
+            )
+            pos += step
+            next_at += CHUNK_SECONDS
+            await asyncio.sleep(max(0.0, next_at - time.monotonic()))
+            if done is not None and pos >= len(pcm):
+                done.set_result(time.monotonic())
+                done = None
 
     async def _run(self) -> None:
         await self._wait_until_quiet("the greeting")

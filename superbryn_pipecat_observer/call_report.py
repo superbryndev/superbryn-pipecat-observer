@@ -158,6 +158,8 @@ _REPORT_PATH = "/public-api/v1/calls/agent-data"
 _CALLER_NUMBERS_PATH = "/public-api/v1/test-calls/caller-numbers"
 _TEST_ID_KEY = "superbryn_call_id"
 _TEST_ID_HEADER_SUFFIXES = ("x-superbryn-call-id", "superbryn_call_id")
+# the one-time SIP address each SuperBryn test gives an agent to call: "sim-" + 32 hex, alone or in a SIP URI
+_TEST_SIP_ADDRESS = re.compile(r"<?(?:sips?:)?\+?sim-[0-9a-f]{32}(?:[@:;>]|$)", re.IGNORECASE)
 _OWN_LOGGERS = "superbryn_pipecat_observer"
 _OFF = (
     "0",
@@ -630,6 +632,9 @@ class _ReportObserver(BaseObserver):
         numbers = [n for n in (self._from, self._to) if n]
         if not numbers:
             return False
+        # in no list: there is one per test. Only as the address dialled: a caller can put any name in `from`
+        if _TEST_SIP_ADDRESS.match(self._to or ""):
+            return True
         listed = await _caller_numbers(self._base_url, self._api_key) or []
         return any(_same_number(n, m) for n in numbers for m in listed)
 
@@ -1722,8 +1727,16 @@ def _refusal_hint(status: int, answer: Any) -> str:
         )
     if code in ("agent_key_mismatch", "agent_outside_project"):
         return " (SUPERBRYN_AGENT_ID is not this key's agent, or not in the key's organization)"
-    if status in (401, 403):
-        return " (a SuperBryn test call needs a key with test_data:write; check the key is valid)"
+    # Only a 403 insufficient_scope is a missing permission; the server's message names which one.
+    if code == "insufficient_scope":
+        return (
+            " (the key lacks the permission named above: a test call needs test_data:write, a live call"
+            " obs:write; Full access and Agent data keys have both)"
+        )
+    if code == "key_expired":
+        return " (the API key has expired: create a new one in SuperBryn and put it in SUPERBRYN_API_KEY)"
+    if status == 401:
+        return " (the API key is missing, wrong or revoked: put a current SuperBryn key in SUPERBRYN_API_KEY)"
     return ""
 
 
@@ -1873,9 +1886,11 @@ def _pipelines(root: Any) -> Iterator[Any]:
 
 
 def _insert_recorder(pipeline: Any) -> SuperbrynAudioRecorder | None:
-    """A stereo recorder (the caller left, the agent right) put right before the output transport, where 0.11's
-    monitor_* put it: both sides' audio still pass there. None, with one warning, when there is no output transport
-    or the pipeline already runs (a processor added then is never set up)."""
+    """A stereo recorder (the caller left, the agent right) put right after the output transport, where Pipecat's
+    AudioBufferProcessor belongs: the output passes on each chunk of agent audio once it is played, at playback pace
+    and only what the caller heard, so the recorder places it in time. Before the output, a reply arrives in one
+    burst and every later line lands later in the WAV than in the call. None, with one warning, when there is no
+    output transport or the pipeline already runs (a processor added then is never set up)."""
     for inner in _pipelines(pipeline):
         processors = inner.processors
         if (
@@ -1883,7 +1898,8 @@ def _insert_recorder(pipeline: Any) -> SuperbrynAudioRecorder | None:
         ):  # a copy each time: the chain can't be changed safely
             continue
         for i, output in enumerate(processors):
-            if not isinstance(output, BaseOutputTransport) or i == 0:
+            # A Pipeline ends in its sink, so an output transport always has a processor after it.
+            if not isinstance(output, BaseOutputTransport) or i + 1 >= len(processors):
                 continue
             if _set_up(output):
                 _warn_once(
@@ -1895,10 +1911,11 @@ def _insert_recorder(pipeline: Any) -> SuperbrynAudioRecorder | None:
             recorder = SuperbrynAudioRecorder(num_channels=2)
             if recorder.processor is None:
                 return None
-            before = processors[i - 1]
-            processors.insert(i, recorder.processor)  # set up, started and cleaned up with the rest
-            before.link(recorder.processor)
-            recorder.processor.link(output)
+            after = processors[i + 1]
+            # set up, started and cleaned up with the rest
+            processors.insert(i + 1, recorder.processor)
+            output.link(recorder.processor)
+            recorder.processor.link(after)
             return recorder
     _warn_once(
         "no output",

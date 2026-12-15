@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any
 
 from catcher import Caught
+from pipecat.transports.base_transport import TransportParams
 from scripted_services import GroundTruth
 
 try:  # newer Pipecat reports STT usage itself
@@ -20,6 +21,8 @@ except ImportError:
 
 # Reported reply latency vs caller-measured end of speech → bot audio start
 LATENCY_TOLERANCE_MS = 250
+# Each turn's speech in the WAV vs its start in the transcript: how far the offsets may spread
+WAV_DRIFT_TOLERANCE_S = 0.5
 
 
 @dataclass
@@ -293,7 +296,7 @@ def _production_checks(check, caught, truth, want, ended) -> None:
     )
     seconds = (_time(ended["ended_at"]) - _time(ended["started_at"])).total_seconds()
     for wav_bytes in list(caught.uploads.values())[:1]:
-        _wav_checks(check, a, wav_bytes, seconds, truth)
+        _wav_checks(check, a, wav_bytes, seconds, truth, ended.get("transcript") or [])
     messages = [e.get("message") for e in (ended.get("diagnostics") or {}).get("logs") or []]
     for source, line in want.log_lines.items():
         check(a, f"agent log via {source} captured", line in messages, f"{len(messages)} lines")
@@ -352,18 +355,21 @@ def _latency_check(check, area: str, reported: list[Any], perceived: list[float]
     )
 
 
-def _wav_checks(check, area: str, wav_bytes: bytes, duration: float, truth: GroundTruth) -> None:
+def _wav_checks(
+    check, area: str, wav_bytes: bytes, duration: float, truth: GroundTruth, transcript: list[dict]
+) -> None:
     with wave.open(io.BytesIO(wav_bytes)) as w:
         channels, rate, frames = w.getnchannels(), w.getframerate(), w.readframes(w.getnframes())
     seconds = len(frames) / (2 * channels * rate)
     check(area, "WAV is stereo", channels == 2, channels)
-    # The recorder sits before the output transport, as 0.11's did: TTS audio a barge-in cut off is
-    # recorded too (about 1.5 s here), so the WAV runs a little past the call's wall-clock length
+    # The recorder sits after the output transport, so the WAV spans the call up to the EndFrame; the call runs on
+    # while the output plays its end silence, which the recorder never sees
+    expected = duration - TransportParams().audio_out_end_silence_secs
     check(
         area,
-        "WAV length within 2s of the call's",
-        abs(seconds - duration) <= 2.0,
-        f"{seconds:.2f}s vs {duration:.2f}s",
+        "WAV length within 0.5s of the call's, less the output's end silence",
+        abs(seconds - expected) <= 0.5,
+        f"{seconds:.2f}s vs {expected:.2f}s",
     )
     if channels != 2:
         return
@@ -378,6 +384,37 @@ def _wav_checks(check, area: str, wav_bytes: bytes, duration: float, truth: Grou
         f"{left:.2f}s vs {truth.user_audio_seconds:.2f}s",
     )
     check(area, "right channel carries the bot", right >= 0.3, f"{right:.2f}s loud")
+    # A recorder fed faster than playback pushes each later turn further along the WAV than in the call
+    offsets = []
+    for channel, caller in ((0, True), (1, False)):
+        heard = _speech_starts(samples[channel::2], rate)
+        said = [t["start_ms"] / 1000 for t in transcript if (t.get("role") == "user") == caller]
+        if len(heard) != len(said):
+            check(area, "WAV turns line up with the transcript", False, f"{heard} vs {said}")
+            return
+        offsets += [h - s for h, s in zip(heard, said, strict=True)]
+    spread = max(offsets) - min(offsets) if offsets else 0.0
+    check(
+        area,
+        f"WAV turns line up with the transcript (within {WAV_DRIFT_TOLERANCE_S}s)",
+        spread <= WAV_DRIFT_TOLERANCE_S,
+        f"offsets spread {spread:.2f}s",
+    )
+
+
+def _speech_starts(samples: memoryview, rate: int) -> list[float]:
+    """Seconds where speech starts on one channel: loud 20 ms windows, pauses under 0.35 s joined."""
+    window = rate // 50
+    starts: list[float] = []
+    last_loud = -1.0
+    for i in range(0, len(samples), window):
+        if max((abs(v) for v in samples[i : i + window]), default=0) <= 1000:
+            continue
+        t = i / rate
+        if last_loud < 0 or t - last_loud > 0.35:
+            starts.append(round(t, 2))
+        last_loud = t
+    return starts
 
 
 def _same_lines(got: list[str], want: Expected) -> bool:

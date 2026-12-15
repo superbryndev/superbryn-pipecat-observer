@@ -81,6 +81,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import superbryn_pipecat_observer.call_report as cr
 from superbryn_pipecat_observer import attach
+from superbryn_pipecat_observer.call_report import _refusal_hint
 
 T0 = 1_800_000_000.0  # 2027-01-15T08:00:00Z
 AGENT_ID = "4347a69f-0c1e-4b6a-9f1e-2b3c4d5e6f70"
@@ -520,6 +521,54 @@ async def test_caller_number_fallback_matches_and_caches(clock, http):
 async def test_dialled_superbryn_number_also_counts(clock, http):
     await Call(clock, from_number="+15550009999", to_number="+1 415 555 0100").start()
     assert len(http.events("started")) == 1
+
+
+OUR_SIP_NAME = "sim-0f3c1a2b4d5e6f708192a3b4c5d6e7f8"
+
+
+@pytest.mark.parametrize("production", [True, False])
+@pytest.mark.parametrize(
+    "address",
+    [
+        OUR_SIP_NAME,
+        OUR_SIP_NAME.upper(),
+        f"+{OUR_SIP_NAME}",
+        f"{OUR_SIP_NAME}@h",
+        f"sip:{OUR_SIP_NAME}@x1234567890.sip.livekit.cloud",
+        f"<sips:{OUR_SIP_NAME}@h:5061;transport=tls>",
+    ],
+)
+async def test_a_call_to_a_tests_one_time_sip_address_is_a_test_call(
+    clock, http, address, production
+):
+    call = Call(clock, from_number="+15550009999", to_number=address, production=production)
+    await call.start()
+    [started] = http.events("started")
+    # SuperBryn finds the test by the address, so it is sent as dialled
+    assert (started["surface"], started["to"]) == ("testing", address)
+    assert http.gets() == []  # the address is in no list: there is one per test
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "sim-123",
+        OUR_SIP_NAME + "0",
+        OUR_SIP_NAME[:-1],
+        f"x{OUR_SIP_NAME}",
+        "sip:bot@customer.example",
+    ],
+)
+async def test_another_sip_address_is_not_a_test_call(clock, http, address):
+    await Call(clock, from_number="+15550009999", to_number=address).start()
+    assert http.events() == []
+
+
+async def test_a_caller_named_like_a_tests_sip_address_is_still_a_production_call(clock, http):
+    call = Call(clock, from_number=OUR_SIP_NAME, to_number="+15550009999", production=True)
+    await call.start()
+    [started] = http.events("started")
+    assert started["surface"] == "observability"
 
 
 async def test_not_a_test_call_sends_nothing(clock, http):
@@ -1781,9 +1830,17 @@ async def test_a_refused_call_started_sends_no_call_ended(clock, http, caplog):
         await call.end(at=1)
     assert [e["event"] for e in http.events()] == ["call.started"]  # it would be refused too
     [rejected] = messages(caplog, "REJECTED")
-    assert (
-        "a SuperBryn test call needs a key with test_data:write; check the key is valid" in rejected
+    assert "the API key is missing, wrong or revoked" in rejected
+    assert "test_data:write" not in rejected  # a bad key is not a missing permission
+
+
+def test_the_refusal_hint_names_only_what_was_refused():
+    assert "test_data:write" in _refusal_hint(403, {"error": {"code": "insufficient_scope"}})
+    expired = _refusal_hint(
+        401, {"error": {"message": "API key has expired.", "code": "key_expired"}}
     )
+    assert "expired" in expired and "test_data:write" not in expired
+    assert _refusal_hint(403, {"error": {"code": "missing_key_context"}}) == ""
 
 
 async def test_a_missing_agent_id_names_the_fix(clock, http, caplog):
@@ -2947,8 +3004,9 @@ async def test_the_recorder_records_both_sides_in_a_real_pipeline(http, monkeypa
     report = attach(task, SimpleNamespace(session_id="sess-real"), api_key="k")
     inner = task.pipeline.processors[1]
     names = [type(p).__name__ for p in inner.processors]
-    assert names[-3:] == ["AudioBufferProcessor", "PassThroughOutput", "PipelineSink"]
-    assert isinstance(inner.processors[-3], AudioBufferProcessor)
+    # After the output transport, which passes on each chunk of agent audio once played
+    assert names[-3:] == ["PassThroughOutput", "AudioBufferProcessor", "PipelineSink"]
+    assert isinstance(inner.processors[-2], AudioBufferProcessor)
     handlers = transport._event_handlers["on_client_disconnected"].handlers
     assert len(handlers) == 1  # the hang-up hook
     assert report is not None
