@@ -564,6 +564,13 @@ async def test_another_sip_address_is_not_a_test_call(clock, http, address):
     assert http.events() == []
 
 
+async def test_a_caller_named_like_a_tests_sip_address_is_still_a_production_call(clock, http):
+    call = Call(clock, from_number=OUR_SIP_NAME, to_number="+15550009999", production=True)
+    await call.start()
+    [started] = http.events("started")
+    assert started["surface"] == "observability"
+
+
 async def test_not_a_test_call_sends_nothing(clock, http):
     call = await Call(clock, from_number="+15550009999").start()
     await user_turn(call, "hello", start=1, stop=2)

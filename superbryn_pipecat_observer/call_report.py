@@ -632,8 +632,9 @@ class _ReportObserver(BaseObserver):
         numbers = [n for n in (self._from, self._to) if n]
         if not numbers:
             return False
-        if any(_TEST_SIP_ADDRESS.match(n) for n in numbers):
-            return True  # in no list: there is one per test
+        # in no list: there is one per test. Only as the address dialled: a caller can put any name in `from`
+        if _TEST_SIP_ADDRESS.match(self._to or ""):
+            return True
         listed = await _caller_numbers(self._base_url, self._api_key) or []
         return any(_same_number(n, m) for n in numbers for m in listed)
 
